@@ -9,10 +9,10 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
-from . import mcping, quotes as quotelib, scplist
+from . import gmod, mcping, quotes as quotelib, scplist
 from . import webcompat as web
 from .bg import BgError, BgManager
-from .query import format_report, query_all, query_one
+from .query import format_report, query_all, query_gmod_a2s, query_one
 from .render import render_jpeg, render_report
 from .store import Store, StoreError
 
@@ -74,6 +74,16 @@ class ScpslA2SPlugin(Star):
         if not gid:
             return None
         return f"{event.get_platform_name()}:{gid}"
+
+    def _cooldown_hit(self, event: AstrMessageEvent) -> bool:
+        """临时查询（/gm 地址、/rx）每人 5 秒冷却，和 /mc 地址共用。命中冷却返回 True。"""
+        me, now = self._uid(event), time.monotonic()
+        if now - self._mc_last.get(me, 0) < 5:
+            return True
+        self._mc_last[me] = now
+        if len(self._mc_last) > 500:
+            self._mc_last = {k: v for k, v in self._mc_last.items() if now - v < 5}
+        return False
 
     async def _require_admin(self, event: AstrMessageEvent):
         """返回 None 表示通过；否则返回错误文本。必须在任何管理操作之前调用。"""
@@ -183,6 +193,120 @@ class ScpslA2SPlugin(Star):
             return
         yield event.plain_result(f"✅ 已{'更新' if updated else '绑定'} MC 服务器\n名称：{a[0]}\n地址：{host}\n端口：{port}")
 
+    @filter.command("gm")
+    async def gm(self, event: AstrMessageEvent):
+        '''/gm 查询本群绑定的 GMod 服务器；/gm 地址[:端口] 或 /gm BattleMetricsID 临时查询一台'''
+        event.stop_event()
+        scope = self._scope(event)
+        if scope is None:
+            yield event.plain_result(GROUP_ONLY)
+            return
+        a = self._args(event, "gm")
+        if len(a) > 1:
+            yield event.plain_result("用法：/gm 查询本群已绑定的 GMod 服务器\n/gm 地址[:端口] 临时查询一台（端口默认 27015）\n/gm BattleMetrics服务器ID")
+            return
+        if a:
+            if self._cooldown_hit(event):
+                yield event.plain_result("查询太快了，请 5 秒后再试。")
+                return
+            if a[0].isdigit():
+                if not 1 <= int(a[0]) <= 10**9:
+                    yield event.plain_result("BattleMetrics 服务器 ID 无效。")
+                    return
+                results = await query_all({f"ID {a[0]}": {"kind": "gmod", "bm": int(a[0])}}, logger)
+            else:
+                try:
+                    host, port, _ = mcping.parse_host_port(a[0], gmod.DEFAULT_PORT)
+                except mcping.McError as e:
+                    yield event.plain_result(f"⚠️ {e}")
+                    return
+                results = [await query_gmod_a2s(a[0], host, port, logger, check_public=True)]
+            for r in results:  # 临时查询没有绑定名，用服务器自己上报的名字
+                if r.get("ok") and r.get("server_name"):
+                    r["name"] = gmod.short_name(r["server_name"])[:32] or r["name"]
+            yield await self._report(event, results)
+            return
+        try:
+            servers = await self.store.list_servers(scope)
+        except StoreError as e:
+            yield event.plain_result(f"⚠️ 读取服务器配置失败：{e}")
+            return
+        servers = {n: s for n, s in servers.items() if s.get("kind") == "gmod"}
+        if not servers:
+            yield event.plain_result("本群尚未绑定 GMod 服务器，请管理员使用 /gmbind 名称 BattleMetricsID 绑定；"
+                                     "或直接发 /rx 查询 Rxsend 服务器。")
+            return
+        yield await self._report(event, await query_all(servers, logger))
+
+    @filter.command("gmbind")
+    async def gmbind(self, event: AstrMessageEvent):
+        '''绑定 GMod 服务器：/gmbind 名称 BattleMetricsID 或 /gmbind 名称 地址[:端口]（仅管理员；解除绑定用 /unbind 名称）'''
+        event.stop_event()
+        scope = self._scope(event)
+        if scope is None:
+            yield event.plain_result(GROUP_ONLY)
+            return
+        err = await self._require_admin(event)
+        if err:
+            yield event.plain_result(err)
+            return
+        a = self._args(event, "gmbind")
+        usage = ("用法：\n/gmbind 服务器名 BattleMetrics服务器ID（推荐，不依赖 UDP）\n"
+                 "/gmbind 服务器名 地址[:端口]（A2S，端口默认 27015）\n示例：/gmbind rx二服 28337014\n"
+                 "不知道 ID 可以先发 /rx 看看，或在 WebUI 里搜索。")
+        if len(a) not in (2, 3) or not NAME_RE.match(a[0]):
+            yield event.plain_result(usage)
+            return
+        bm, host, port = None, "", 0
+        if len(a) == 2 and a[1].isdigit():
+            if not 1 <= int(a[1]) <= 10**9:
+                yield event.plain_result(usage)
+                return
+            bm = int(a[1])
+        else:
+            target = a[1] if len(a) == 2 else f"{a[1]}:{a[2]}"  # 也接受 "IP 端口" 的写法
+            try:
+                host, port, _ = mcping.parse_host_port(target, gmod.DEFAULT_PORT)
+            except mcping.McError as e:
+                yield event.plain_result(f"⚠️ {e}")
+                return
+        try:
+            updated = await self.store.bind(scope, a[0], host, port, kind="gmod", bm=bm)
+        except StoreError as e:
+            yield event.plain_result(f"⚠️ 保存失败，已有配置未被修改：{e}")
+            return
+        where = f"BattleMetrics ID：{bm}" if bm else f"地址：{host}\n端口：{port}"
+        yield event.plain_result(f"✅ 已{'更新' if updated else '绑定'} GMod 服务器\n名称：{a[0]}\n{where}")
+
+    @filter.command("rx")
+    async def rx(self, event: AstrMessageEvent):
+        '''/rx 查询所有在线的 Rxsend GMod 服务器（无需绑定）；/rx 关键词 改搜别的服务器名'''
+        event.stop_event()
+        if self._scope(event) is None:
+            yield event.plain_result(GROUP_ONLY)
+            return
+        kw = " ".join(self._args(event, "rx")).strip()[:24] or gmod.RX_KEYWORD
+        if len(kw) < 2:
+            yield event.plain_result("用法：/rx 查询 Rxsend 服务器\n/rx 关键词 按服务器名搜索（至少 2 个字符）")
+            return
+        if self._cooldown_hit(event):
+            yield event.plain_result("查询太快了，请 5 秒后再试。")
+            return
+        try:
+            items = await gmod.search(kw)
+        except gmod.GmodError as e:
+            yield event.plain_result(f"⚠️ {e}")
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"BattleMetrics 搜索异常：{type(e).__name__}: {e}")
+            yield event.plain_result("⚠️ BattleMetrics 查询出错")
+            return
+        if not items:
+            yield event.plain_result(f"BattleMetrics 上当前没有名称含「{kw}」的在线 GMod 服务器。")
+            return
+        results = [gmod.to_result(gmod.short_name(p["name"])[:32] or f"ID {p['id']}", p["id"], p) for p in items]
+        yield await self._report(event, results)
+
     @filter.command("bind")
     async def bind(self, event: AstrMessageEvent):
         '''绑定/更新服务器：/bind 服务器名 服务器IP 端口（仅管理员）'''
@@ -249,8 +373,14 @@ class ScpslA2SPlugin(Star):
             yield event.plain_result("本群当前没有已绑定的服务器。")
             return
         lines = [f"本群已绑定服务器（{len(servers)}）："]
+        def desc(s):
+            if s.get("sid"):
+                return f"scplist#{s['sid']}"
+            if s.get("bm"):
+                return f"GMod BM#{s['bm']}"
+            return {"mc": "MC ", "gmod": "GMod "}.get(s.get("kind"), "") + f"{s['host']}:{s['port']}"
         for n, s in servers.items():
-            lines.append(f"• {n}  " + (f"scplist#{s['sid']}" if s.get("sid") else (("MC " if s.get("kind") == "mc" else "") + f"{s['host']}:{s['port']}")))
+            lines.append(f"• {n}  " + desc(s))
         yield event.plain_result("\n".join(lines))
 
     @filter.command("unbind")
@@ -323,6 +453,7 @@ class ScpslA2SPlugin(Star):
             ("servers/delete", self.api_server_delete, ["POST"], "删除服务器"),
             ("servers/test", self.api_server_test, ["POST"], "测试查询服务器"),
             ("scplist/search", self.api_scplist_search, ["POST"], "在 scplist 搜索服务器"),
+            ("battlemetrics/search", self.api_bm_search, ["POST"], "在 BattleMetrics 搜索 GMod 服务器"),
             ("admins/add", self.api_admin_add, ["POST"], "添加管理员"),
             ("admins/remove", self.api_admin_remove, ["POST"], "移除管理员"),
             ("settings/save", self.api_settings_save, ["POST"], "保存出图设置"),
@@ -377,6 +508,21 @@ class ScpslA2SPlugin(Star):
         sid_raw = str(p.get("sid") or "").strip()
         host, port = str(p.get("host", "")).strip(), 0
         sid = None
+        if p.get("kind") == "gmod":
+            try:
+                if sid_raw:  # 填了 BattleMetrics ID 就走 BattleMetrics，忽略 IP/端口
+                    if not (sid_raw.isdigit() and 1 <= int(sid_raw) <= 10**9):
+                        return self._bad("BattleMetrics 服务器 ID 必须是正整数。")
+                    updated = await self.store.bind(scope, name, "", 0, kind="gmod", bm=int(sid_raw))
+                else:
+                    port_raw = str(p.get("port") or "").strip()
+                    host, port, _ = mcping.parse_host_port(host + (":" + port_raw if port_raw else ""), gmod.DEFAULT_PORT)
+                    updated = await self.store.bind(scope, name, host, port, kind="gmod")
+            except mcping.McError as e:
+                return self._bad(str(e))
+            except StoreError as e:
+                return self._bad(f"保存失败，已有配置未被修改：{e}")
+            return web.json_response({"ok": True, "updated": updated})
         if p.get("kind") == "mc":
             port_raw = str(p.get("port") or "").strip()
             try:
@@ -421,6 +567,19 @@ class ScpslA2SPlugin(Star):
     async def api_server_test(self):
         p = await web.read_json()
         sid_raw = str(p.get("sid") or "").strip()
+        if p.get("kind") == "gmod":
+            if sid_raw:
+                if not (sid_raw.isdigit() and 1 <= int(sid_raw) <= 10**9):
+                    return self._bad("BattleMetrics 服务器 ID 必须是正整数。")
+                res = await query_all({"test": {"kind": "gmod", "bm": int(sid_raw)}}, logger)
+                return web.json_response(res[0])
+            port_raw = str(p.get("port") or "").strip()
+            try:
+                host, port, _ = mcping.parse_host_port(
+                    str(p.get("host", "")).strip() + (":" + port_raw if port_raw else ""), gmod.DEFAULT_PORT)
+            except mcping.McError as e:
+                return self._bad(str(e))
+            return web.json_response(await query_gmod_a2s("test", host, port, logger))
         if p.get("kind") == "mc":
             port_raw = str(p.get("port") or "").strip()
             try:
@@ -451,6 +610,17 @@ class ScpslA2SPlugin(Star):
         except scplist.ScplistError as e:
             return self._bad(str(e))
         return web.json_response({"items": items})
+
+    async def api_bm_search(self):
+        """按名称关键词在 BattleMetrics 搜索在线 GMod 服务器（默认 RXSEND）。搜索结果缓存 60 秒。"""
+        p = await web.read_json()
+        kw = str(p.get("keyword", "")).strip()[:40] or gmod.RX_KEYWORD
+        try:
+            items = await gmod.search(kw, limit=30)
+        except gmod.GmodError as e:
+            return self._bad(str(e))
+        return web.json_response({"items": [
+            {k: it[k] for k in ("id", "name", "players", "max_players", "addr", "map")} for it in items]})
 
     async def api_admin_add(self):
         p = await web.read_json()

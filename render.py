@@ -112,6 +112,15 @@ def _rounded_mask(w, h, r) -> Image.Image:
     return m.resize((w, h), Image.LANCZOS)
 
 
+def _sub_line(r: dict) -> str:
+    """卡片底部的蓝色小字：MC 显示服务端版本，GMod 显示地图与游戏模式。"""
+    if r.get("version"):
+        return "版本 " + r["version"]
+    if r.get("map"):
+        return "地图 " + r["map"] + (" · " + r["mode"] if r.get("mode") else "")
+    return ""
+
+
 CARD_W, CARD_H, GAP, MARGIN = 360, 230, 24, 48
 HEADER_H, FOOTER_H = 146, 70
 GREEN, RED, WHITE, GREY = (74, 222, 128), (248, 113, 113), (255, 255, 255), (200, 206, 220)
@@ -121,12 +130,13 @@ def render_report(results: list, background: Image.Image = None, title: str = No
                   data_dir: Path = PLUGIN_DIR / "data", quote: str = None) -> bytes:
     """results 为 query_all 的返回值。返回 PNG 字节。"""
     if title is None:
-        kinds = {r.get("kind") == "mc" for r in results}
-        title = "Minecraft 服务器查询" if kinds == {True} else "已配置服务器查询"
+        kinds = {r.get("kind") for r in results}
+        title = {"mc": "Minecraft 服务器查询", "gmod": "Garry's Mod 服务器查询"}.get(
+            next(iter(kinds)) if len(kinds) == 1 else "", "已配置服务器查询")
     f_quote = get_font(24, False, data_dir)
     n = max(1, len(results))
     cols = min(n, 3)
-    card_h = CARD_H + (26 if any(r.get("version") for r in results) else 0)
+    card_h = CARD_H + (26 if any(_sub_line(r) for r in results) else 0)
     rows = (n + cols - 1) // cols
     W = max(640, MARGIN * 2 + cols * CARD_W + (cols - 1) * GAP)
     qlines = _wrap_quote(f_quote, quote, W - MARGIN * 2) if quote else []
@@ -187,8 +197,9 @@ def render_report(results: list, background: Image.Image = None, title: str = No
             lat = f"  ·  {r['latency_ms']}ms" if r.get("latency_ms") is not None else ""
             addr = _fit(d, f"{r.get('addr') or (r['host'] + ':' + str(r['port']))}{lat}", f_small, CARD_W - pad * 2)
             d.text((cx + pad, cy + 186), addr, font=f_small, fill=GREY)
-            if r.get("version"):
-                d.text((cx + pad, cy + 212), _fit(d, "版本 " + r["version"], f_small, CARD_W - pad * 2),
+            sub = _sub_line(r)
+            if sub:
+                d.text((cx + pad, cy + 212), _fit(d, sub, f_small, CARD_W - pad * 2),
                        font=f_small, fill=(147, 197, 253))
         else:
             d.text((cx + pad, cy + 70), "离线", font=get_font(56, True, data_dir), fill=RED)

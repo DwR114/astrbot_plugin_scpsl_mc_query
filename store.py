@@ -75,13 +75,16 @@ class Store:
             groups = await self._rd(self.servers_path, "groups", {})
             return dict(groups.get(scope, {}))
 
-    async def bind(self, scope: str, name: str, host: str, port: int, sid: int = None, kind: str = None, srv: bool = False) -> bool:
-        """返回 True 表示更新了已有记录，False 表示新建。"""
+    async def bind(self, scope: str, name: str, host: str, port: int, sid: int = None, kind: str = None,
+                   srv: bool = False, bm: int = None) -> bool:
+        """返回 True 表示更新了已有记录，False 表示新建。bm：GMod 的 BattleMetrics 服务器 ID。"""
         async with self._lock:
             groups = await self._rd(self.servers_path, "groups", {})
             servers = groups.setdefault(scope, {})
             existed = name in servers
-            if sid:
+            if bm:
+                servers[name] = {"kind": "gmod", "bm": int(bm)}
+            elif sid:
                 servers[name] = {"sid": int(sid)}
             else:
                 servers[name] = {"host": host, "port": port}

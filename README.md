@@ -1,6 +1,19 @@
 # astrbot_plugin_scpsl_a2s
 
-通过 A2S 协议实时查询多个 SCP:SL 服务器在线人数的 AstrBot 插件。Python ≥ 3.10。
+通过 A2S 协议实时查询多个 SCP:SL 服务器在线人数的 AstrBot 插件，同时支持 Minecraft Java 版与 Garry's Mod（含 Rxsend）服务器。Python ≥ 3.10。
+
+**v1.5.0 新增：Garry's Mod / Rxsend 服务器查询**
+- `/rx`：**无需绑定**，直接查询 BattleMetrics 上名称含 `RXSEND` 的在线 GMod 服务器（按在线人数从多到少，最多 9 台），出图显示人数、地图、游戏模式和连接地址。`/rx 关键词` 可改搜别的服务器名（至少 2 个字符）。
+- `/gmbind 服务器名 BattleMetrics服务器ID`（管理员）：把某台 GMod 服务器绑定到本群，**不依赖 UDP**（推荐，A2S 超时的环境也能用）。也可以 `/gmbind 服务器名 地址[:端口]` 走 A2S 直连（端口默认 27015）。解除绑定仍用 `/unbind 服务器名`，`/bindlist` 会标注 `GMod`。
+- `/gm`：查询本群已绑定的 GMod 服务器；`/gm 地址[:端口]` 或 `/gm BattleMetrics服务器ID` 临时查询一台（所有人可用，和 `/mc 地址`、`/rx` 共用每人 5 秒冷却）。`/cx` 也会把 GMod、MC、SCP:SL 服务器一起显示。
+- 两种数据源：
+  - **BattleMetrics**（HTTP，`api.battlemetrics.com`）：数据由 BattleMetrics 定期抓取，可能比直连晚几十秒到几分钟；未登录访问有限流（约 60 次/分钟），插件对单台结果缓存 15 秒、搜索结果缓存 60 秒。
+  - **A2S**（UDP 直连）：实时，能显示延迟；需要机器人所在服务器能出站访问对方的 UDP 查询端口（通常就是游戏端口）。
+- 怎么找 BattleMetrics ID：发 `/rx` 看地址，或在 WebUI「服务器」页把类型选成 Garry's Mod，用「从 BattleMetrics 找 GMod 服务器」搜索（默认关键词 RXSEND），点「填入」即可；也可以从 battlemetrics.com 服务器页面网址末尾的数字得到（如 `.../servers/gmod/28337014`）。
+- 安全：`/gm 地址` 的临时查询默认禁止内网/回环/保留地址；管理员绑定与 WebUI 测试不受此限制。仅支持 IPv4 地址。
+- WebUI「服务器」页的「类型」下拉新增 Garry's Mod，可添加、测试（测试会显示地图与模式）。
+- 数据文件不变（`servers.json`），GMod 记录形如 `{"kind": "gmod", "bm": 28337014}` 或 `{"kind": "gmod", "host": ..., "port": ...}`；旧数据无需迁移。
+- ⚠️ Rxsend 的服务器列表会变（换 IP、改名、下线）。BattleMetrics 的 ID 是固定的，所以长期使用建议用 ID 绑定，而不是写死 IP。
 
 **v1.4.0 新增：随机语录**
 - 出图时，标题下方（「更新于…」那一行下面）会显示一条随机语录，每次 `/cx` 重新随机抽取；过长会自动换行，最多两行，超出以省略号结尾。没有语录时不显示。
@@ -39,6 +52,11 @@ A2S 是 UDP 查询，很多环境下会「连接超时」。现在可以直接�
 | 命令 | 普通用户 | 管理员 |
 |---|---|---|
 | `/cx` | ✅ | ✅ |
+| `/rx` `/rx 关键词` | ✅ | ✅ |
+| `/gm` `/gm 地址` `/gm ID` | ✅ | ✅ |
+| `/mc` `/mc 地址` | ✅ | ✅ |
+| `/gmbind 服务器名 ID或地址` | ❌ | ✅ |
+| `/mcbind 服务器名 地址` | ❌ | ✅ |
 | `/op` | 仅管理员列表为空时可初始化 | ✅ |
 | `/op 用户ID` | ❌ | ✅ |
 | `/bind 服务器名 IP 端口` | ❌ | ✅ |

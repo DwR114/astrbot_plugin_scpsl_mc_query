@@ -5,7 +5,7 @@ import time
 
 import a2s
 
-from . import mcping, scplist
+from . import gmod, mcping, scplist
 
 QUERY_TIMEOUT = 3.0   # 单次 A2S 套接字超时（秒）
 HARD_TIMEOUT = 6.0    # 单台服务器总耗时上限（含域名解析）
@@ -28,18 +28,21 @@ def _classify(exc: BaseException) -> str:
     return "未知错误"
 
 
-async def query_one(name: str, host: str, port: int, logger=None) -> dict:
+async def query_one(name: str, host: str, port: int, logger=None, connect: str = None) -> dict:
+    """connect：已解析好的 IP；不传则直接用 host 发包。"""
     res = {"name": name, "host": host, "port": port, "ok": False}
     t0 = time.perf_counter()
     try:
         info = await asyncio.wait_for(
-            asyncio.to_thread(a2s.info, (host, port), QUERY_TIMEOUT), HARD_TIMEOUT
+            asyncio.to_thread(a2s.info, (connect or host, port), QUERY_TIMEOUT), HARD_TIMEOUT
         )
         res.update(
             ok=True,
             players=int(info.player_count),
             max_players=int(info.max_players),
             server_name=str(getattr(info, "server_name", "") or ""),
+            map_name=str(getattr(info, "map_name", "") or ""),
+            game=str(getattr(info, "game", "") or ""),
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
     except Exception as e:  # noqa: BLE001  单台失败不能影响其他服务器
@@ -49,14 +52,42 @@ async def query_one(name: str, host: str, port: int, logger=None) -> dict:
     return res
 
 
+async def query_gmod_a2s(name: str, host: str, port: int, logger=None, check_public: bool = False) -> dict:
+    """GMod 服务器 A2S 直连查询，额外返回地图(map)与游戏模式(mode)。
+    check_public=True（群友临时查询）时拒绝内网/保留地址。"""
+    res = {"name": name, "host": host, "port": port, "ok": False, "kind": "gmod"}
+    try:
+        ip = await asyncio.wait_for(asyncio.to_thread(gmod.resolve, host, port, check_public), 5)
+    except gmod.GmodError as e:
+        res["error"] = str(e)
+        return res
+    except asyncio.TimeoutError:
+        res["error"] = "域名解析失败"
+        return res
+    r = await query_one(name, host, port, logger, connect=ip)
+    res.update(r)
+    res["kind"] = "gmod"
+    if r.get("ok"):
+        res["map"], res["mode"] = r.get("map_name", ""), r.get("game", "")
+    return res
+
+
 async def query_all(servers: dict, logger=None) -> list:
     """servers: {名称: {"host","port"} 或 {"sid": scplist 服务器ID}}。返回顺序与 servers 一致。"""
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
 
+    bm_ids = {s["bm"] for s in servers.values() if s.get("kind") == "gmod" and s.get("bm")}
+    bm_found = await gmod.lookup(bm_ids) if bm_ids else {}
+
     async def run(n, s):
         async with sem:
-            if s.get("kind") == "mc":
+            kind = s.get("kind")
+            if kind == "mc":
                 return await mcping.query_mc(n, s["host"], s["port"], s.get("srv", False), logger)
+            if kind == "gmod":
+                if s.get("bm"):
+                    return gmod.to_result(n, s["bm"], bm_found.get(s["bm"]))
+                return await query_gmod_a2s(n, s["host"], s["port"], logger)
             return await query_one(n, s["host"], s["port"], logger)
 
     sl_names = [n for n, s in servers.items() if s.get("sid")]
@@ -99,8 +130,9 @@ def _addr_lines(r):
 
 def format_report(results: list) -> str:
     """手机端友好：每行都很短，不使用会在窄屏折行的长边框。"""
-    kinds = {r.get("kind") == "mc" for r in results}
-    head = "Minecraft 服务器查询" if kinds == {True} else ("服务器查询" if True in kinds else "SCP:SL 服务器查询")
+    kinds = {r.get("kind") or "sl" for r in results}
+    head = {"mc": "Minecraft 服务器查询", "gmod": "Garry's Mod 服务器查询", "sl": "SCP:SL 服务器查询"}.get(
+        next(iter(kinds)) if len(kinds) == 1 else "", "服务器查询")
     lines = [f"📡 {head}", SEP]
     for r in results:
         if r["ok"]:
@@ -109,6 +141,8 @@ def format_report(results: list) -> str:
                 *_addr_lines(r),
                 f"人数：{r['players']} / {r['max_players']}",
                 *([f"版本：{r['version']}"] if r.get("version") else []),
+                *([f"地图：{r['map']}"] if r.get("map") else []),
+                *([f"模式：{r['mode']}"] if r.get("mode") else []),
             ]
         else:
             lines += [

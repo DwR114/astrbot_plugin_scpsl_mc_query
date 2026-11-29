@@ -20,7 +20,7 @@
   <main>
     <!-- 服务器 -->
     <section id="tab-servers">
-      <div class="card">
+      <div class="card" id="sl-card">
         <h2>从 scplist.kr 找服务器</h2>
         <p class="hint">输入名称关键词（例如 沈阳）搜索在线服务器，点「填入」会把 ID 填到下面的表单。A2S 在你的服务器上连不通时，用 scplist ID 最稳。</p>
         <div class="form inline">
@@ -28,6 +28,16 @@
           <button id="sl-search" class="primary">搜索</button>
         </div>
         <ul id="sl-results" class="list"></ul>
+      </div>
+
+      <div class="card" id="bm-card" hidden>
+        <h2>从 BattleMetrics 找 GMod 服务器</h2>
+        <p class="hint">默认搜索名称含 RXSEND 的在线服务器，点「填入」会把 BattleMetrics ID 填到下面的表单。A2S 连不通时用 ID 最稳；数据由 BattleMetrics 定期抓取，可能比直连慢几十秒。</p>
+        <div class="form inline">
+          <input id="bm-kw" value="RXSEND" placeholder="名称关键词" />
+          <button id="bm-search" class="primary">搜索</button>
+        </div>
+        <ul id="bm-results" class="list"></ul>
       </div>
 
       <div class="card">
@@ -38,9 +48,9 @@
           <datalist id="scope-list"></datalist>
           <label>服务器名<input id="s-name" placeholder="一号服（不含空格）" maxlength="32" /></label>
           <label>类型
-            <select id="s-kind"><option value="sl">SCP:SL（scplist ID 或 A2S）</option><option value="mc">Minecraft Java 版</option></select>
+            <select id="s-kind"><option value="sl">SCP:SL（scplist ID 或 A2S）</option><option value="mc">Minecraft Java 版</option><option value="gmod">Garry's Mod（BattleMetrics ID 或 A2S）</option></select>
           </label>
-          <label id="sid-wrap">scplist 服务器 ID（填了就走 scplist）<input id="s-sid" placeholder="例如 12345" inputmode="numeric" /></label>
+          <label id="sid-wrap"><span id="sid-label">scplist 服务器 ID（填了就走 scplist）</span><input id="s-sid" placeholder="例如 12345" inputmode="numeric" /></label>
           <p class="hint" id="addr-hint">或者用 A2S（UDP，需要服务器能连通）：</p>
           <div class="row2">
             <label>IP / 域名<input id="s-host" placeholder="192.0.2.10" /></label>

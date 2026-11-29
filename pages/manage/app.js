@@ -65,15 +65,15 @@ function renderServers() {
       el("button", { class: "ghost small", onclick: () => { $("s-scope").value = sc; $("s-name").focus(); } }, "在此群添加")));
     const ul = el("ul", { class: "list card" });
     for (const [name, s] of Object.entries(servers)) {
-      const addr = s.sid ? `scplist ID ${s.sid}` : `${s.kind === "mc" ? "MC " : ""}${s.host}:${s.port}`;
+      const addr = s.sid ? `scplist ID ${s.sid}` : s.bm ? `GMod BM ${s.bm}` : `${{ mc: "MC ", gmod: "GMod " }[s.kind] || ""}${s.host}:${s.port}`;
       const res = el("small", {}, addr);
       const test = el("button", { class: "ghost small", onclick: () => guarded(async () => {
         res.textContent = `${addr}  测试中…`;
-        const r = await bridge.apiPost("servers/test", s.sid ? { sid: s.sid } : { host: s.host, port: s.port, kind: s.kind });
-        res.textContent = r.ok ? `${addr}  ✅ ${r.players}/${r.max_players}` + (r.version ? ` · ${r.version}` : "") + (r.latency_ms != null ? `（${r.latency_ms}ms）` : "") : `${addr}  ❌ ${r.error}`;
+        const r = await bridge.apiPost("servers/test", s.sid ? { sid: s.sid } : s.bm ? { kind: "gmod", sid: s.bm } : { host: s.host, port: s.port, kind: s.kind });
+        res.textContent = r.ok ? `${addr}  ✅ ${r.players}/${r.max_players}` + extraOf(r) + (r.latency_ms != null ? `（${r.latency_ms}ms）` : "") : `${addr}  ❌ ${r.error}`;
       }) }, "测试");
       const edit = el("button", { class: "ghost small", onclick: () => {
-        $("s-scope").value = sc; $("s-kind").value = s.kind === "mc" ? "mc" : "sl"; applyKind(); $("s-name").value = name; $("s-sid").value = s.sid || ""; $("s-host").value = s.host || ""; $("s-port").value = s.port || "";
+        $("s-scope").value = sc; $("s-kind").value = s.kind === "mc" || s.kind === "gmod" ? s.kind : "sl"; applyKind(); $("s-name").value = name; $("s-sid").value = s.sid || s.bm || ""; $("s-host").value = s.host || ""; $("s-port").value = s.port || "";
         window.scrollTo({ top: 0, behavior: "smooth" });
       } }, "编辑");
       const del = confirmButton("删除", () => guarded(async () => {
@@ -84,12 +84,22 @@ function renderServers() {
     box.append(ul);
   }
 }
+/** 结果里的附加信息：MC 的服务端版本 / GMod 的地图与模式 */
+function extraOf(r) {
+  if (r.version) return ` · ${r.version}`;
+  if (r.map) return ` · 地图 ${r.map}` + (r.mode ? ` · ${r.mode}` : "");
+  return "";
+}
 function applyKind() {
-  const mc = $("s-kind").value === "mc";
+  const k = $("s-kind").value, mc = k === "mc", gm = k === "gmod";
   $("sid-wrap").hidden = mc;
-  $("addr-hint").textContent = mc ? "Java 版地址（端口留空默认 25565，会尝试 SRV 记录）：" : "或者用 A2S（UDP，需要服务器能连通）：";
-  $("port-label").textContent = mc ? "端口（可空）" : "A2S 端口";
-  $("s-port").placeholder = mc ? "25565" : "7777";
+  $("sid-label").textContent = gm ? "BattleMetrics 服务器 ID（填了就走 BattleMetrics）" : "scplist 服务器 ID（填了就走 scplist）";
+  $("sl-card").hidden = mc || gm;
+  $("bm-card").hidden = !gm;
+  $("addr-hint").textContent = mc ? "Java 版地址（端口留空默认 25565，会尝试 SRV 记录）："
+    : gm ? "或者用 A2S（UDP 直连，端口留空默认 27015）：" : "或者用 A2S（UDP，需要服务器能连通）：";
+  $("port-label").textContent = mc || gm ? "端口（可空）" : "A2S 端口";
+  $("s-port").placeholder = mc ? "25565" : gm ? "27015" : "7777";
 }
 function serverForm() {
   $("s-kind").onchange = applyKind; applyKind();
@@ -105,8 +115,9 @@ function serverForm() {
   });
   $("s-test").onclick = () => guarded(async () => {
     const b = body(); const out = $("s-test-result"); out.textContent = "测试中…";
-    const r = await bridge.apiPost("servers/test", b.kind === "mc" ? { kind: "mc", host: b.host, port: b.port } : (b.sid ? { sid: b.sid } : { host: b.host, port: b.port }));
-    out.textContent = r.ok ? `✅ 在线 ${r.players}/${r.max_players}` + (r.version ? ` · 版本 ${r.version}` : "") + (r.latency_ms != null ? `，${r.latency_ms}ms` : "")
+    const r = await bridge.apiPost("servers/test", b.kind === "mc" ? { kind: "mc", host: b.host, port: b.port }
+      : b.kind === "gmod" ? { kind: "gmod", sid: b.sid, host: b.host, port: b.port } : (b.sid ? { sid: b.sid } : { host: b.host, port: b.port }));
+    out.textContent = r.ok ? `✅ 在线 ${r.players}/${r.max_players}` + extraOf(r) + (r.latency_ms != null ? `，${r.latency_ms}ms` : "")
       : `❌ ${r.error}` + (b.sid || b.kind === "mc" ? "" : "（A2S 用 UDP，端口不一定等于游戏端口）");
   });
   const search = () => guarded(async () => {
@@ -125,6 +136,24 @@ function serverForm() {
   });
   $("sl-search").onclick = search;
   $("sl-kw").onkeydown = (e) => { if (e.key === "Enter") search(); };
+
+  const bmSearch = () => guarded(async () => {
+    const ul = $("bm-results"); ul.replaceChildren(el("li", { class: "empty" }, "搜索中…"));
+    const r = await bridge.apiPost("battlemetrics/search", { keyword: $("bm-kw").value });
+    ul.replaceChildren();
+    if (!r.items.length) { ul.append(el("li", { class: "empty" }, "没有找到在线服务器")); return; }
+    for (const it of r.items) {
+      ul.append(el("li", {}, el("div", { class: "main" }, el("b", {}, it.name || `ID ${it.id}`),
+        el("small", {}, `ID ${it.id} · ${it.players}/${it.max_players}` + (it.map ? ` · ${it.map}` : "") + (it.addr ? ` · ${it.addr}` : ""))),
+        el("button", { class: "primary small", onclick: () => {
+          $("s-sid").value = it.id;
+          if (!$("s-name").value) $("s-name").value = (it.name || "").replace(/\[[^\]]*\]|Q群[:：]?\d+|\s+/g, "").slice(0, 12);
+          $("s-sid").scrollIntoView({ behavior: "smooth", block: "center" });
+        } }, "填入")));
+    }
+  });
+  $("bm-search").onclick = bmSearch;
+  $("bm-kw").onkeydown = (e) => { if (e.key === "Enter") bmSearch(); };
 }
 
 // ---------- 管理员 ----------

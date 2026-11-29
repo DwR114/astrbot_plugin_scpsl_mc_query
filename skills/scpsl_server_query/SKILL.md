@@ -1,6 +1,6 @@
 ---
 name: scpsl-server-query
-description: 说明如何使用 SCP:SL 服务器人数查询插件的命令（/cx /bind /bindlist /unbind /op），以及查询失败时的排查方法。
+description: 说明如何使用 SCP:SL / Minecraft / Garry's Mod（含 Rxsend）服务器人数查询插件的命令（/cx /bind /mc /gm /rx /bindlist /unbind /op），以及查询失败时的排查方法。
 ---
 
 # SCP:SL 服务器查询插件使用说明
@@ -21,6 +21,9 @@ description: 说明如何使用 SCP:SL 服务器人数查询插件的命令（/c
 | `/bind 服务器名 IP 端口` | 管理员 | 用 A2S 绑定或更新服务器（名称不含空格，端口 1–65535） |
 | `/mcbind 服务器名 地址[:端口]` | 管理员 | 绑定 Minecraft Java 服务器 |
 | `/mc` / `/mc 地址[:端口]` | 群内所有人 | 查询本群绑定的 MC 服务器 / 临时查询一台，含服务端版本 |
+| `/rx` / `/rx 关键词` | 群内所有人 | 查询 BattleMetrics 上在线的 Rxsend GMod 服务器（无需绑定）/ 按名称搜别的 GMod 服务器 |
+| `/gmbind 服务器名 BattleMetricsID` | 管理员 | 绑定 GMod 服务器（推荐，不依赖 UDP）；也可 `/gmbind 服务器名 地址[:端口]` 走 A2S（默认 27015） |
+| `/gm` / `/gm 地址[:端口]` / `/gm ID` | 群内所有人 | 查询本群绑定的 GMod 服务器 / 临时查询一台，含地图与游戏模式 |
 | `/bindlist` | 管理员 | 查看全部已绑定服务器 |
 | `/unbind 服务器名` | 管理员 | 解除绑定 |
 | `/op` | 仅在尚无管理员时 | 第一个执行者成为首位管理员 |
@@ -45,4 +48,5 @@ description: 说明如何使用 SCP:SL 服务器人数查询插件的命令（/c
 2. A2S 查询端口不一定等于游戏端口，请以服务器配置或服务商为准。
 3. 「域名解析失败」：检查域名拼写，或改用 IP。
 4. 「无效响应」：该端口可能不是 A2S 端口。
-5. 详细原因只记录在 AstrBot 日志中，普通用户看不到。
+5. GMod：A2S 超时就改用 BattleMetrics ID 绑定；「BattleMetrics 请求过于频繁」是被限流，等一分钟再试；「无此 ID」说明 ID 填错。BattleMetrics 数据可能比直连晚几十秒到几分钟。
+6. 详细原因只记录在 AstrBot 日志中，普通用户看不到。
